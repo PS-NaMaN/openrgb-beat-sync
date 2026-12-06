@@ -1,4 +1,6 @@
-﻿# OpenRGB Beat Sync
+﻿<p align="center"><img src="icon.png" width="128" alt="OpenRGB Beat Sync icon"></p>
+
+# OpenRGB Beat Sync
 
 Beat-reactive lighting for [OpenRGB](https://openrgb.org) on Windows. It listens to whatever your PC is playing and drives your RGB in time with the music:
 
@@ -176,6 +178,7 @@ MSI Center's **Mystic Light** controls the same RGB controller as OpenRGB, and t
 | `beat_sync.py` | Engine: audio capture, beat detection, OpenRGB SDK client. Also runs on its own as a console app. |
 | `beat_sync_ui.pyw` | Tkinter settings window. |
 | `setup.ps1` | One-time setup: venv, dependencies, desktop shortcut. |
+| `make_icon.py`, `icon.ico`, `icon.png` | App icon (window, taskbar, tray, shortcuts) and the script that draws it. |
 | `Start Beat Sync.bat` | Console launcher. |
 | `extras/install-msi-mystic-light-takeover.ps1` | Optional MSI helper (see above). |
 

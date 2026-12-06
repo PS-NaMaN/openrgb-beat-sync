@@ -12,8 +12,19 @@ except Exception:
     pystray = None
 
 
+def app_icon_path():
+    try:
+        from make_icon import ensure_icon
+        return ensure_icon()
+    except Exception:
+        return None
+
+
 def tray_image(size=64):
-    """Colour-wheel ring icon."""
+    """App icon for the tray (falls back to a drawn colour wheel)."""
+    png = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.png")
+    if os.path.exists(png):
+        return Image.open(png).resize((size, size), Image.LANCZOS)
     import colorsys
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -85,9 +96,10 @@ def set_startup(enabled):
     ps = (
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK);"
         "$s.TargetPath=$env:TGT;$s.Arguments=$env:ARGS;$s.WorkingDirectory=$env:WD;"
-        "$s.Description='OpenRGB Beat Sync';$s.Save()"
+        "$s.Description='OpenRGB Beat Sync';if($env:ICO){$s.IconLocation=$env:ICO};$s.Save()"
     )
-    env = dict(os.environ, LNK=STARTUP_LNK, TGT=pythonw_path(), ARGS=f'"{script}" --startup', WD=HERE)
+    env = dict(os.environ, LNK=STARTUP_LNK, TGT=pythonw_path(), ARGS=f'"{script}" --startup', WD=HERE,
+               ICO=app_icon_path() or "")
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True)
 
@@ -102,6 +114,10 @@ class App:
         self.save_job = None
 
         root.title("OpenRGB Beat Sync")
+        ico = app_icon_path()
+        if ico:
+            try: root.iconbitmap(default=ico)        # window + taskbar icon
+            except Exception: pass
         root.configure(bg=BG)
         root.minsize(520, 0)
         st = ttk.Style(root)
@@ -397,6 +413,11 @@ if __name__ == "__main__":
     ev = claim_single_instance()
     if ev is None:
         sys.exit(0)                # already running: the existing window was asked to show
+    try:                           # own taskbar identity, so Windows shows our icon instead of Python's
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PSNaMaN.OpenRGBBeatSync")
+    except Exception:
+        pass
     root = tk.Tk()
     app = App(root)
     watch_show_event(app, ev)

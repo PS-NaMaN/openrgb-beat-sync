@@ -20,6 +20,8 @@ $lnk.TargetPath = "$here\.venv\Scripts\pythonw.exe"
 $lnk.Arguments = "`"$here\beat_sync_ui.pyw`""
 $lnk.WorkingDirectory = $here
 $lnk.Description = "OpenRGB Beat Sync"
+& "$here\.venv\Scripts\python.exe" "$here\make_icon.py" | Out-Null
+if (Test-Path "$here\icon.ico") { $lnk.IconLocation = "$here\icon.ico" }
 $lnk.Save()
 
 Write-Host "Done. Start 'Beat Sync' from your desktop."
