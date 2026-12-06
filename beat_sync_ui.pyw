@@ -1,0 +1,307 @@
+"""OpenRGB Beat Sync - settings window."""
+import json, os, subprocess, sys, time, tkinter as tk
+from tkinter import ttk
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import beat_sync as bs
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SETTINGS_FILE = os.path.join(HERE, "settings.json")
+
+# key, label, min, max, step, hint
+SLIDERS = [
+    ("sensitivity",    "Beat sensitivity",          1.10, 2.20, 0.01, "lower = reacts to more beats"),
+    ("min_beat_gap",   "Min time between beats (s)", 0.12, 0.60, 0.01, "stops double-triggers on fast drums"),
+    ("min_brightness", "Glow between beats",        0.00, 0.60, 0.01, "0 = full blackout between hits"),
+    ("fade_per_sec",   "Fade speed",                0.50, 6.00, 0.05, "higher = snappier flashes"),
+    ("hue_jump_min",   "Colour jump - smallest",    0.02, 0.50, 0.01, "how different the next colour is"),
+    ("hue_jump_max",   "Colour jump - largest",     0.02, 0.50, 0.01, ""),
+    ("bass_low_hz",    "Bass range - low (Hz)",     20,   120,  1,    "40-150 suits dhol / kick drums"),
+    ("bass_high_hz",   "Bass range - high (Hz)",    60,   400,  1,    ""),
+    ("gamma",          "Dimming curve",             1.00, 3.00, 0.05, "higher = darker dim parts"),
+    (None, "When no sound is playing", 0, 0, 0, ""),
+    ("idle_cycle_speed",  "Rainbow cycle speed",    0.00, 0.30, 0.01, "0 = off; 0.05 = full rainbow every 20 s"),
+    ("idle_brightness",   "Breathing brightness",   0.05, 1.00, 0.01, ""),
+    ("idle_breath_speed", "Breathing speed",        0.20, 4.00, 0.05, "higher = faster breathing"),
+]
+
+BG, PANEL, FG, MUTED, ACCENT = "#16181d", "#20232a", "#e8e8ea", "#9a9ca3", "#7c5cff"
+
+
+APP_DEFAULTS = {"start_with_windows": False, "start_minimized": True, "autostart_lights": True}
+STARTUP_LNK = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup",
+                           "OpenRGB Beat Sync.lnk")
+
+
+def load_settings():
+    s = dict(bs.DEFAULTS)
+    app = dict(APP_DEFAULTS)
+    dev = None
+    try:
+        with open(SETTINGS_FILE) as f:
+            saved = json.load(f)
+        s.update({k: v for k, v in saved.get("settings", {}).items() if k in s})
+        app.update({k: v for k, v in saved.get("app", {}).items() if k in app})
+        dev = saved.get("device")
+    except Exception:
+        pass
+    app["start_with_windows"] = os.path.exists(STARTUP_LNK)
+    return s, app, dev
+
+
+def pythonw_path():
+    exe = sys.executable
+    cand = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    return cand if os.path.exists(cand) else exe
+
+
+def set_startup(enabled):
+    """Create/remove a shortcut in the user's Startup folder (runs at sign-in, minimized)."""
+    if not enabled:
+        if os.path.exists(STARTUP_LNK):
+            os.remove(STARTUP_LNK)
+        return
+    script = os.path.abspath(__file__)
+    ps = (
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK);"
+        "$s.TargetPath=$env:TGT;$s.Arguments=$env:ARGS;$s.WorkingDirectory=$env:WD;"
+        "$s.Description='OpenRGB Beat Sync';$s.Save()"
+    )
+    env = dict(os.environ, LNK=STARTUP_LNK, TGT=pythonw_path(), ARGS=f'"{script}" --startup', WD=HERE)
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True)
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.settings, self.app_opts, self.saved_device = load_settings()
+        self.engine = None
+        self.devices = []
+        self.vars = {}
+        self.save_job = None
+
+        root.title("OpenRGB Beat Sync")
+        root.configure(bg=BG)
+        root.minsize(520, 0)
+        st = ttk.Style(root)
+        st.theme_use("clam")
+        st.configure(".", background=BG, foreground=FG, fieldbackground=PANEL)
+        st.configure("TLabel", background=BG, foreground=FG, font=("Segoe UI", 10))
+        st.configure("Muted.TLabel", foreground=MUTED, font=("Segoe UI", 8))
+        st.configure("Head.TLabel", font=("Segoe UI Semibold", 11))
+        st.configure("Val.TLabel", font=("Consolas", 10), foreground=FG)
+        st.configure("TButton", background=PANEL, foreground=FG, padding=(12, 6), borderwidth=0)
+        st.map("TButton", background=[("active", "#2c3038")])
+        st.configure("Accent.TButton", background=ACCENT, foreground="white")
+        st.map("Accent.TButton", background=[("active", "#6a4cf0")])
+        st.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=FG, arrowcolor=FG)
+        st.configure("Horizontal.TScale", background=BG, troughcolor=PANEL)
+
+        pad = {"padx": 14}
+        frm = ttk.Frame(root); frm.pack(fill="both", expand=True, pady=12)
+        frm.columnconfigure(1, weight=1)
+
+        # --- live preview row
+        top = ttk.Frame(frm); top.grid(row=0, column=0, columnspan=3, sticky="ew", **pad)
+        self.swatch = tk.Canvas(top, width=64, height=64, bg=BG, highlightthickness=0)
+        self.swatch.pack(side="left")
+        self.sw_rect = self.swatch.create_rectangle(4, 4, 60, 60, fill="#000000", outline="#333")
+        info = ttk.Frame(top); info.pack(side="left", padx=12, fill="x", expand=True)
+        self.status_lbl = ttk.Label(info, text="Stopped", style="Head.TLabel"); self.status_lbl.pack(anchor="w")
+        self.bpm_lbl = ttk.Label(info, text="", style="Muted.TLabel"); self.bpm_lbl.pack(anchor="w")
+        self.dev_lbl = ttk.Label(info, text="", style="Muted.TLabel"); self.dev_lbl.pack(anchor="w")
+        self.start_btn = ttk.Button(top, text="Start", style="Accent.TButton", command=self.toggle)
+        self.start_btn.pack(side="right")
+
+        # --- audio device
+        ttk.Label(frm, text="Audio device", style="Head.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(16, 4), **pad)
+        drow = ttk.Frame(frm); drow.grid(row=2, column=0, columnspan=3, sticky="ew", **pad)
+        self.dev_var = tk.StringVar()
+        self.dev_box = ttk.Combobox(drow, textvariable=self.dev_var, state="readonly")
+        self.dev_box.pack(side="left", fill="x", expand=True)
+        self.dev_box.bind("<<ComboboxSelected>>", lambda e: self.device_changed())
+        ttk.Button(drow, text="Refresh", command=self.refresh_devices).pack(side="left", padx=(8, 0))
+        ttk.Label(frm, text="Pick the Output you listen on (speakers/headphones) to sync to anything playing on the PC.",
+                  style="Muted.TLabel").grid(row=3, column=0, columnspan=3, sticky="w", **pad)
+
+        # --- sliders
+        ttk.Label(frm, text="Settings", style="Head.TLabel").grid(row=4, column=0, columnspan=3, sticky="w", pady=(16, 4), **pad)
+        r = 5
+        for key, label, lo, hi, step, hint in SLIDERS:
+            if key is None:
+                ttk.Label(frm, text=label, style="Head.TLabel").grid(row=r, column=0, columnspan=3, sticky="w", pady=(12, 4), **pad)
+                r += 1
+                continue
+            ttk.Label(frm, text=label).grid(row=r, column=0, sticky="w", **pad)
+            var = tk.DoubleVar(value=self.settings[key])
+            val = ttk.Label(frm, style="Val.TLabel", width=6, anchor="e")
+            sc_ = ttk.Scale(frm, from_=lo, to=hi, variable=var,
+                            command=lambda v, k=key, s=step, w=val, vv=var: self.slider(k, s, w, vv))
+            sc_.grid(row=r, column=1, sticky="ew", padx=(0, 8))
+            val.grid(row=r, column=2, sticky="e", padx=(0, 14))
+            self.vars[key] = (var, val, step)
+            self.show_val(key)
+            r += 1
+            if hint:
+                ttk.Label(frm, text=hint, style="Muted.TLabel").grid(row=r, column=0, columnspan=2, sticky="w", padx=(14, 0), pady=(0, 6))
+                r += 1
+
+        # --- app options
+        ttk.Label(frm, text="App", style="Head.TLabel").grid(row=r, column=0, columnspan=3, sticky="w", pady=(12, 4), **pad)
+        r += 1
+        st.configure("TCheckbutton", background=BG, foreground=FG, font=("Segoe UI", 10))
+        st.map("TCheckbutton", background=[("active", BG)])
+        self.opt_vars = {}
+        for key, label in [("start_with_windows", "Start with Windows (when you sign in)"),
+                           ("start_minimized", "Start minimized to the taskbar"),
+                           ("autostart_lights", "Start the lights automatically on launch")]:
+            v = tk.BooleanVar(value=self.app_opts[key])
+            ttk.Checkbutton(frm, text=label, variable=v, command=lambda k=key: self.option_changed(k)) \
+                .grid(row=r, column=0, columnspan=3, sticky="w", **pad)
+            self.opt_vars[key] = v
+            r += 1
+
+        bot = ttk.Frame(frm); bot.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(12, 0), **pad)
+        ttk.Button(bot, text="Reset to defaults", command=self.reset).pack(side="left")
+        ttk.Label(bot, text="Changes apply instantly and are saved automatically.", style="Muted.TLabel").pack(side="right")
+
+        self.refresh_devices()
+        root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.tick()
+
+    # ---------- settings
+    def fmt(self, key, v):
+        step = self.vars[key][2]
+        return f"{int(round(v))}" if step >= 1 else f"{v:.2f}"
+
+    def show_val(self, key):
+        var, lbl, step = self.vars[key]
+        lbl.config(text=self.fmt(key, self.settings[key]))
+
+    def slider(self, key, step, lbl, var):
+        v = round(float(var.get()) / step) * step
+        if step >= 1:
+            v = int(v)
+        self.settings[key] = v
+        if key == "bass_low_hz" and v >= self.settings["bass_high_hz"]:
+            self.settings["bass_high_hz"] = v + 10; self.vars["bass_high_hz"][0].set(v + 10); self.show_val("bass_high_hz")
+        if key == "bass_high_hz" and v <= self.settings["bass_low_hz"]:
+            self.settings["bass_low_hz"] = max(20, v - 10); self.vars["bass_low_hz"][0].set(self.settings["bass_low_hz"]); self.show_val("bass_low_hz")
+        lbl.config(text=self.fmt(key, v))
+        self.schedule_save()
+
+    def reset(self):
+        for k, v in bs.DEFAULTS.items():
+            self.settings[k] = v
+            self.vars[k][0].set(v)
+            self.show_val(k)
+        self.schedule_save()
+
+    def option_changed(self, key):
+        val = self.opt_vars[key].get()
+        if key == "start_with_windows":
+            try:
+                set_startup(val)
+            except Exception as ex:
+                self.opt_vars[key].set(not val)
+                self.status_lbl.config(text=f"Could not change startup: {ex}")
+                return
+        self.app_opts[key] = val
+        self.save()
+
+    def schedule_save(self):
+        if self.save_job:
+            self.root.after_cancel(self.save_job)
+        self.save_job = self.root.after(500, self.save)
+
+    def save(self):
+        self.save_job = None
+        dev = self.current_device()
+        data = {"settings": self.settings, "app": self.app_opts, "device": {"kind": dev[1], "id": dev[2], "label": dev[0]} if dev else None}
+        try:
+            with open(SETTINGS_FILE, "w") as f:
+                json.dump(data, f, indent=2)
+        except Exception:
+            pass
+
+    # ---------- devices
+    def refresh_devices(self):
+        try:
+            self.devices = bs.list_devices()
+        except Exception as ex:
+            self.devices = []
+            self.status_lbl.config(text=f"Audio error: {ex}")
+        labels = [d[0] for d in self.devices]
+        self.dev_box["values"] = labels
+        pick = 0
+        want = self.saved_device or {}
+        for i, d in enumerate(self.devices):
+            if want and d[1] == want.get("kind") and d[2] == want.get("id"):
+                pick = i; break
+            if not want and d[0].endswith("(default)"):
+                pick = i
+        if labels:
+            self.dev_box.current(pick)
+
+    def current_device(self):
+        i = self.dev_box.current()
+        return self.devices[i] if 0 <= i < len(self.devices) else None
+
+    def device_changed(self):
+        d = self.current_device()
+        self.saved_device = {"kind": d[1], "id": d[2]} if d else None
+        self.save()
+        if self.engine:            # restart on the new device
+            self.stop(); self.start()
+
+    # ---------- engine control
+    def toggle(self):
+        self.stop() if self.engine else self.start()
+
+    def start(self):
+        d = self.current_device()
+        dev = (d[1], d[2]) if d else ("loopback", None)
+        self.engine = bs.Engine(self.settings, dev, log=lambda m: None)
+        self.engine.start()
+        self.start_btn.config(text="Stop")
+
+    def stop(self):
+        if self.engine:
+            self.engine.stop(); self.engine.join(2)
+        self.engine = None
+        self.start_btn.config(text="Start")
+        self.status_lbl.config(text="Stopped"); self.bpm_lbl.config(text=""); self.dev_lbl.config(text="")
+        self.swatch.itemconfig(self.sw_rect, fill="#000000")
+
+    def tick(self):
+        e = self.engine
+        if e:
+            if not e.is_alive() and e.status not in ("stopped",):
+                self.status_lbl.config(text=e.status.capitalize())
+                self.start_btn.config(text="Start"); self.engine = None
+            else:
+                r, g, b = e.rgb
+                self.swatch.itemconfig(self.sw_rect, fill=f"#{r:02x}{g:02x}{b:02x}",
+                                       outline="white" if time.time() - e.beat_time < 0.1 else "#333")
+                self.status_lbl.config(text=e.status.capitalize())
+                self.bpm_lbl.config(text=f"~{e.bpm} beats/min" if e.status.startswith("running") else "")
+                self.dev_lbl.config(text=", ".join(e.controlled))
+        self.root.after(33, self.tick)
+
+    def quit(self):
+        self.stop()
+        self.save()
+        self.root.destroy()
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = App(root)
+    launched_at_startup = "--startup" in sys.argv
+    if "--minimized" in sys.argv or app.app_opts["start_minimized"]:
+        root.iconify()
+    if "--autostart" in sys.argv or app.app_opts["autostart_lights"]:
+        # at sign-in, give the OpenRGB service time to come up (the engine also retries)
+        root.after(5000 if launched_at_startup else 300, app.start)
+    root.mainloop()
