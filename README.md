@@ -1,4 +1,4 @@
-# OpenRGB Beat Sync
+﻿# OpenRGB Beat Sync
 
 Beat-reactive lighting for [OpenRGB](https://openrgb.org) on Windows. It listens to whatever your PC is playing and drives your RGB in time with the music:
 
@@ -6,9 +6,9 @@ Beat-reactive lighting for [OpenRGB](https://openrgb.org) on Windows. It listens
 - **Flash and fade.** The lights flash to full brightness on the hit, then fade back to a soft glow between hits.
 - **Brightness follows the bass.** Automatic gain adapts to each song's loudness, so quiet and loud tracks both work without retuning.
 - **Rainbow breathing when idle.** When nothing is playing, the lights breathe slowly and cycle through the rainbow.
-- **Settings window.** Pick the audio device, tune every parameter live, start with Windows, start minimized.
+- **Settings window and system tray.** Pick the audio device and tune every parameter live. It can start with Windows and run quietly from the system tray.
 
-It was tuned on drum-driven music such as Bollywood and Punjabi (dhol and kick, about 90–130 BPM), but it works with anything that has a beat.
+It was tuned on drum-driven music such as Bollywood and Punjabi (dhol and kick, about 90â€“130 BPM), but it works with anything that has a beat.
 
 ---
 
@@ -21,14 +21,14 @@ The Effects plugin's audio effects colour the LEDs by **frequency** or **level**
 ## How it works
 
 ```
- speakers ──(WASAPI loopback)──► FFT (2048 pt, 20 ms hops)
-                                   │
-                    bass energy 40–150 Hz
-                                   │
-        onset = energy > recent average × sensitivity, rising, gap ≥ min
-                                   │
-        beat ─► new hue + flash ─► brightness envelope (fade, glow floor, gamma)
-                                   │
+ speakers â”€â”€(WASAPI loopback)â”€â”€â–º FFT (2048 pt, 20 ms hops)
+                                   â”‚
+                    bass energy 40â€“150 Hz
+                                   â”‚
+        onset = energy > recent average Ã— sensitivity, rising, gap â‰¥ min
+                                   â”‚
+        beat â”€â–º new hue + flash â”€â–º brightness envelope (fade, glow floor, gamma)
+                                   â”‚
               OpenRGB SDK (TCP 6742): Direct mode, all LEDs, ~50 fps
 ```
 
@@ -43,7 +43,7 @@ The Effects plugin's audio effects colour the LEDs by **frequency** or **level**
 - [Python](https://www.python.org/downloads/) 3.10 or newer, added to PATH
 - [OpenRGB](https://openrgb.org) with the **SDK server** running on `127.0.0.1:6742`. Any of these works:
   - the OpenRGB **Windows service** (installer option), or
-  - the OpenRGB app with **SDK Server → Start Server**, or
+  - the OpenRGB app with **SDK Server â†’ Start Server**, or
   - OpenRGB started with `--server`.
 - Your RGB devices must work in OpenRGB's **Direct** mode.
 
@@ -57,7 +57,7 @@ cd openrgb-beat-sync
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-`setup.ps1` creates a local virtual environment (`.venv`), installs `numpy` and `soundcard`, and puts a **Beat Sync** shortcut on your desktop.
+`setup.ps1` creates a local virtual environment (`.venv`), installs `numpy`, `soundcard`, `pystray` and `pillow`, and puts a **Beat Sync** shortcut on your desktop.
 
 <details>
 <summary>Manual install</summary>
@@ -98,7 +98,7 @@ All settings apply **live** and are saved to `settings.json` next to the script.
 | Glow between beats | 0.15 | Brightness floor between hits. 0 = full blackout. |
 | Fade speed | 2.2 | How fast the flash fades. Higher = snappier. |
 | Colour jump (smallest / largest) | 0.17 / 0.42 | How far around the colour wheel each beat moves. Bigger = more contrast. |
-| Bass range (low / high) | 40 / 150 Hz | Frequency band used for beat detection. 40–150 Hz suits kick and dhol. |
+| Bass range (low / high) | 40 / 150 Hz | Frequency band used for beat detection. 40â€“150 Hz suits kick and dhol. |
 | Dimming curve (gamma) | 2.0 | Makes dim levels look properly dim on LEDs. |
 | Rainbow cycle speed | 0.05 | Idle colour cycle, in colour-wheel turns per second (0.05 = one rainbow every 20 s). 0 turns it off. |
 | Breathing brightness | 0.35 | Peak brightness of the idle breathing. |
@@ -109,10 +109,22 @@ All settings apply **live** and are saved to `settings.json` next to the script.
 | Option | Default | What it does |
 |---|---|---|
 | Start with Windows | off | Adds a shortcut to your Startup folder (`shell:startup`), so Beat Sync launches when you sign in. |
-| Start minimized to the taskbar | on | Opens minimized. Click the taskbar icon to show the window. |
+| Start minimized to the system tray | on | Opens straight to the system tray, with no window. |
 | Start the lights automatically on launch | on | Starts the engine as soon as the app opens. |
 
 Command-line flags for `beat_sync_ui.pyw`: `--minimized` and `--autostart`. `--startup` is used by the Startup shortcut.
+
+---
+
+### System tray
+
+Beat Sync lives in the system tray, as a colour-wheel icon next to the clock. It may sit under the **^** overflow arrow.
+
+- **Minimize or close the window:** it hides to the tray, and the lights keep running.
+- **Double-click the tray icon, or choose Show Beat Sync:** opens the window.
+- **Right-click → Start lights / Stop lights:** toggles the effect.
+- **Right-click → Quit:** exits completely.
+- **Only one copy runs at a time.** Launching it again just brings up the existing window.
 
 ---
 
@@ -139,8 +151,8 @@ MSI Center's **Mystic Light** controls the same RGB controller as OpenRGB, and t
   powershell -ExecutionPolicy Bypass -File .\extras\install-msi-mystic-light-takeover.ps1 -Uninstall
   ```
 
-- **If your lights go dark and nothing brings them back,** reinstall Mystic Light in MSI Center (Features → Mystic Light). That resets the controller. Then let the takeover task, or a manual stop of the services, hand control to OpenRGB again.
-- **ARGB headers (JRAINBOW):** set them to the real LED count in OpenRGB (Devices → zone → **Resize**). A zone with 0 LEDs never lights.
+- **If your lights go dark and nothing brings them back,** reinstall Mystic Light in MSI Center (Features â†’ Mystic Light). That resets the controller. Then let the takeover task, or a manual stop of the services, hand control to OpenRGB again.
+- **ARGB headers (JRAINBOW):** set them to the real LED count in OpenRGB (Devices â†’ zone â†’ **Resize**). A zone with 0 LEDs never lights.
 
 ---
 
@@ -151,7 +163,7 @@ MSI Center's **Mystic Light** controls the same RGB controller as OpenRGB, and t
 | Status says "OpenRGB not ready" | Start the OpenRGB service, or enable the SDK server in the OpenRGB app (port 6742). |
 | Lights don't react, status shows "silence" | Wrong audio device. Pick the *Output* that's actually playing, then Refresh. |
 | Too many or random colour changes | Raise **Beat sensitivity** or **Min time between beats**. |
-| Misses obvious beats | Lower **Beat sensitivity**. For deep 808s, lower **Bass range – low**. |
+| Misses obvious beats | Lower **Beat sensitivity**. For deep 808s, lower **Bass range â€“ low**. |
 | Flicker or fighting | Stop any OpenRGB Effects-plugin effect and vendor RGB software. |
 | Lights stay on one colour after closing | Expected: the last colour stays. Pick any mode in OpenRGB to change it. |
 
@@ -173,10 +185,9 @@ MSI Center's **Mystic Light** controls the same RGB controller as OpenRGB, and t
 
 Issues and pull requests are welcome. Good ideas for next steps:
 - per-zone effects (e.g. ripple along a fan ring)
-- a system-tray icon
 - selectable colour palettes
 - mid and high band effects
 
 ## License
 
-[MIT](LICENSE) © PS-NaMaN
+[MIT](LICENSE) Â© PS-NaMaN

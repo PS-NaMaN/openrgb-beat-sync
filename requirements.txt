@@ -1,2 +1,4 @@
 numpy>=1.24
 soundcard>=0.4.3
+pystray>=0.19
+pillow>=9.0

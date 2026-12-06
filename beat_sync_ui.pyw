@@ -1,9 +1,29 @@
 """OpenRGB Beat Sync - settings window."""
-import json, os, subprocess, sys, time, tkinter as tk
+import json, os, queue, subprocess, sys, time, tkinter as tk
 from tkinter import ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import beat_sync as bs
+
+try:                                   # system tray support (optional)
+    import pystray
+    from PIL import Image, ImageDraw
+except Exception:
+    pystray = None
+
+
+def tray_image(size=64):
+    """Colour-wheel ring icon."""
+    import colorsys
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    steps = 36
+    for i in range(steps):
+        r, g, b = (int(255 * c) for c in colorsys.hsv_to_rgb(i / steps, 1, 1))
+        d.pieslice([2, 2, size - 2, size - 2], i * 360 / steps - 90, (i + 1) * 360 / steps - 90 + 1, fill=(r, g, b, 255))
+    m = size // 4
+    d.ellipse([m, m, size - m, size - m], fill=(22, 24, 29, 255))
+    return img
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
@@ -154,7 +174,7 @@ class App:
         st.map("TCheckbutton", background=[("active", BG)])
         self.opt_vars = {}
         for key, label in [("start_with_windows", "Start with Windows (when you sign in)"),
-                           ("start_minimized", "Start minimized to the taskbar"),
+                           ("start_minimized", "Start minimized to the system tray"),
                            ("autostart_lights", "Start the lights automatically on launch")]:
             v = tk.BooleanVar(value=self.app_opts[key])
             ttk.Checkbutton(frm, text=label, variable=v, command=lambda k=key: self.option_changed(k)) \
@@ -167,8 +187,45 @@ class App:
         ttk.Label(bot, text="Changes apply instantly and are saved automatically.", style="Muted.TLabel").pack(side="right")
 
         self.refresh_devices()
-        root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.cmdq = queue.Queue()
+        self.tray = None
+        self.setup_tray()
+        # minimize and close both send the window to the tray (Quit is in the tray menu)
+        root.protocol("WM_DELETE_WINDOW", self.hide_to_tray if self.tray else self.quit)
+        root.bind("<Unmap>", self.on_unmap)
         self.tick()
+
+    # ---------- system tray
+    def setup_tray(self):
+        if not pystray:
+            return
+        menu = pystray.Menu(
+            pystray.MenuItem("Show Beat Sync", lambda i, it: self.cmdq.put("show"), default=True),
+            pystray.MenuItem(lambda it: "Stop lights" if self.engine else "Start lights",
+                             lambda i, it: self.cmdq.put("toggle")),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quit", lambda i, it: self.cmdq.put("quit")),
+        )
+        try:
+            self.tray = pystray.Icon("openrgb_beat_sync", tray_image(), "OpenRGB Beat Sync", menu)
+            self.tray.run_detached()
+        except Exception:
+            self.tray = None
+
+    def on_unmap(self, event):
+        if self.tray and event.widget is self.root and self.root.state() == "iconic":
+            self.root.after(10, self.hide_to_tray)
+
+    def hide_to_tray(self):
+        if self.tray:
+            self.root.withdraw()
+        else:
+            self.root.iconify()
+
+    def show_window(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
 
     # ---------- settings
     def fmt(self, key, v):
@@ -275,6 +332,18 @@ class App:
         self.swatch.itemconfig(self.sw_rect, fill="#000000")
 
     def tick(self):
+        while True:                                      # commands from the tray thread
+            try:
+                cmd = self.cmdq.get_nowait()
+            except queue.Empty:
+                break
+            if cmd == "show":
+                self.show_window()
+            elif cmd == "toggle":
+                self.toggle()
+            elif cmd == "quit":
+                self.quit()
+                return
         e = self.engine
         if e:
             if not e.is_alive() and e.status not in ("stopped",):
@@ -292,15 +361,48 @@ class App:
     def quit(self):
         self.stop()
         self.save()
+        if self.tray:
+            try: self.tray.stop()
+            except Exception: pass
         self.root.destroy()
 
 
+MUTEX_NAME = "Local\\OpenRGBBeatSync.Instance"
+SHOW_EVENT = "Local\\OpenRGBBeatSync.Show"
+
+
+def claim_single_instance():
+    """Return a 'show' event handle if we are the first instance; otherwise signal it and return None."""
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = k32.CreateEventW.restype = k32.OpenEventW.restype = ctypes.c_void_p
+    mutex = k32.CreateMutexW(None, True, MUTEX_NAME)
+    if ctypes.get_last_error() == 183:            # ERROR_ALREADY_EXISTS
+        ev = k32.OpenEventW(0x0002, False, SHOW_EVENT)   # EVENT_MODIFY_STATE
+        if ev:
+            k32.SetEvent(ctypes.c_void_p(ev))
+        return None
+    globals()["_instance_mutex"] = mutex          # keep it alive for the process lifetime
+    return k32.CreateEventW(None, False, False, SHOW_EVENT)
+
+
+def watch_show_event(app, ev):
+    import ctypes
+    if ctypes.windll.kernel32.WaitForSingleObject(ctypes.c_void_p(ev), 0) == 0:
+        app.cmdq.put("show")
+    app.root.after(300, watch_show_event, app, ev)
+
+
 if __name__ == "__main__":
+    ev = claim_single_instance()
+    if ev is None:
+        sys.exit(0)                # already running: the existing window was asked to show
     root = tk.Tk()
     app = App(root)
+    watch_show_event(app, ev)
     launched_at_startup = "--startup" in sys.argv
     if "--minimized" in sys.argv or app.app_opts["start_minimized"]:
-        root.iconify()
+        app.hide_to_tray()
     if "--autostart" in sys.argv or app.app_opts["autostart_lights"]:
         # at sign-in, give the OpenRGB service time to come up (the engine also retries)
         root.after(5000 if launched_at_startup else 300, app.start)
