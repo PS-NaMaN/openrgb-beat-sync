@@ -1,8 +1,16 @@
 """OpenRGB Beat Sync - settings window."""
-import json, os, queue, subprocess, sys, time, tkinter as tk
+import json, os, queue, site, subprocess, sys, time, tkinter as tk
 from tkinter import ttk
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+# Shortcuts start the real pythonw.exe directly (no venv launcher process), so add the
+# venv's packages ourselves when we are not already running inside it.
+_VENV_SITE = os.path.join(_HERE, ".venv", "Lib", "site-packages")
+if os.path.isdir(_VENV_SITE) and os.path.normcase(sys.prefix) != os.path.normcase(os.path.join(_HERE, ".venv")):
+    site.addsitedir(_VENV_SITE)
+    sys.path.remove(_VENV_SITE)
+    sys.path.insert(0, _VENV_SITE)          # venv packages win over the base install
+sys.path.insert(0, _HERE)
 import beat_sync as bs
 
 try:                                   # system tray support (optional)
@@ -81,9 +89,12 @@ def load_settings():
 
 
 def pythonw_path():
-    exe = sys.executable
-    cand = os.path.join(os.path.dirname(exe), "pythonw.exe")
-    return cand if os.path.exists(cand) else exe
+    """The base interpreter's pythonw.exe (skips the venv launcher, which is an extra process)."""
+    for base in (sys.base_prefix, os.path.dirname(sys.executable)):
+        cand = os.path.join(base, "pythonw.exe")
+        if os.path.exists(cand):
+            return cand
+    return sys.executable
 
 
 def set_startup(enabled):
@@ -361,18 +372,19 @@ class App:
                 self.quit()
                 return
         e = self.engine
+        hidden = self.root.state() in ("withdrawn", "iconic")
         if e:
             if not e.is_alive() and e.status not in ("stopped",):
                 self.status_lbl.config(text=e.status.capitalize())
                 self.start_btn.config(text="Start"); self.engine = None
-            else:
+            elif not hidden:                             # no redraws while in the tray
                 r, g, b = e.rgb
                 self.swatch.itemconfig(self.sw_rect, fill=f"#{r:02x}{g:02x}{b:02x}",
                                        outline="white" if time.time() - e.beat_time < 0.1 else "#333")
                 self.status_lbl.config(text=e.status.capitalize())
                 self.bpm_lbl.config(text=f"~{e.bpm} beats/min" if e.status.startswith("running") else "")
                 self.dev_lbl.config(text=", ".join(e.controlled))
-        self.root.after(33, self.tick)
+        self.root.after(250 if hidden else 33, self.tick)   # 4 Hz housekeeping when hidden, 30 fps when shown
 
     def quit(self):
         self.stop()

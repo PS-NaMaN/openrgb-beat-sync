@@ -16,7 +16,10 @@ Write-Host "Installing dependencies..."
 
 Write-Host "Creating desktop shortcut..."
 $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\Beat Sync.lnk")
-$lnk.TargetPath = "$here\.venv\Scripts\pythonw.exe"
+# Target the base interpreter directly: the venv's pythonw.exe is only a launcher (an extra process).
+# beat_sync_ui.pyw adds the venv's packages itself.
+$basePyw = & "$here\.venv\Scripts\python.exe" -c "import os,sys;print(os.path.join(sys.base_prefix,'pythonw.exe'))"
+$lnk.TargetPath = $basePyw
 $lnk.Arguments = "`"$here\beat_sync_ui.pyw`""
 $lnk.WorkingDirectory = $here
 $lnk.Description = "OpenRGB Beat Sync"

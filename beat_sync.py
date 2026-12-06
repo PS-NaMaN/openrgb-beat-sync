@@ -12,6 +12,12 @@ Stop any OpenRGB Effects-plugin effect first, or the two will fight.
 GUI:  beat_sync_ui.pyw
 CLI:  beat_sync.py [--debug]
 """
+import os
+# numpy's BLAS would start one idle worker thread per CPU core and reserve hundreds of MB;
+# Beat Sync only uses numpy's FFT (pocketfft, not BLAS), so one thread loses nothing.
+for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
 import colorsys, random, socket, struct, sys, threading, time, warnings
 import numpy as np
 import soundcard as sc
