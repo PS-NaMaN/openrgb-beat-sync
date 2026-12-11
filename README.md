@@ -113,6 +113,7 @@ All settings apply **live** and are saved to `settings.json` next to the script.
 | Start with Windows | off | Adds a shortcut to your Startup folder (`shell:startup`), so Beat Sync launches when you sign in. |
 | Start minimized to the system tray | on | Opens straight to the system tray, with no window. |
 | Start the lights automatically on launch | on | Starts the engine as soon as the app opens. |
+| Detailed log file | off | Also logs start-up, devices and reconnects. Leave it off normally: by default only warnings, errors and crashes are written, so nothing touches the disk while running. |
 
 Command-line flags for `beat_sync_ui.pyw`: `--minimized` and `--autostart`. `--startup` is used by the Startup shortcut.
 
@@ -135,6 +136,7 @@ Beat Sync lives in the system tray, as a colour-wheel icon next to the clock. It
 Beat Sync drives **every device OpenRGB exposes**: motherboard, GPU, RAM, fans, strips and so on, all in sync.
 
 - The **Devices** section lists them once the lights are running. **Untick a device** to leave it alone, so it keeps whatever OpenRGB effect you gave it. Your choice is remembered.
+- **Per-device brightness:** some LEDs look dimmer than others (GPUs often do). Use a device's **Brightness** slider (0.5×–2×) to match them. Colours keep their hue when boosted: at full flash every device is already at maximum, so the boost lifts the glow and mid-brightness levels.
 - **New devices are picked up automatically.** If OpenRGB rescans or detects new hardware (for example after a GPU upgrade), Beat Sync reconnects and adds it without a restart.
 - **Graphics cards** (for example Gigabyte RTX 40-series via RGB Fusion) are controlled over I²C, which is slower than USB. Beat Sync only sends a frame when the colour actually changes, plus a once-a-second refresh, so slow devices keep up without lag.
 
@@ -177,7 +179,7 @@ MSI Center's **Mystic Light** controls the same RGB controller as OpenRGB, and t
 | Too many or random colour changes | Raise **Beat sensitivity** or **Min time between beats**. |
 | Misses obvious beats | Lower **Beat sensitivity**. For deep 808s, lower **Bass range â€“ low**. |
 | Flicker or fighting | Stop any OpenRGB Effects-plugin effect and vendor RGB software. |
-| Beat Sync stopped by itself | Check `beat_sync.log` next to the script: start-ups, errors and crashes are logged there. After an error, the engine retries every 10 s on its own. |
+| Beat Sync stopped by itself | Check `beat_sync.log` next to the script: errors and crashes are always logged there (turn on **Detailed log file** for more). The file is capped at 256 KB. After an error, the engine retries every 10 s on its own. |
 | Saved audio device disappeared (driver or GPU change) | Beat Sync finds it again by name. If it's really gone, it uses the Windows default output. Pick the right one in the list. |
 | Lights stay on one colour after closing | Expected: the last colour stays. Pick any mode in OpenRGB to change it. |
 

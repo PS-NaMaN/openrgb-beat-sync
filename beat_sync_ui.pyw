@@ -67,7 +67,8 @@ SLIDERS = [
 BG, PANEL, FG, MUTED, ACCENT = "#16181d", "#20232a", "#e8e8ea", "#9a9ca3", "#7c5cff"
 
 
-APP_DEFAULTS = {"start_with_windows": False, "start_minimized": True, "autostart_lights": True}
+APP_DEFAULTS = {"start_with_windows": False, "start_minimized": True, "autostart_lights": True,
+                "detailed_log": False}
 STARTUP_LNK = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup",
                            "OpenRGB Beat Sync.lnk")
 
@@ -84,10 +85,11 @@ def load_settings():
         app.update({k: v for k, v in saved.get("app", {}).items() if k in app})
         dev = saved.get("device")
         excluded = list(saved.get("excluded_devices", []))
+        gains = {k: float(v) for k, v in saved.get("device_brightness", {}).items()}
     except Exception:
-        pass
+        gains = {}
     app["start_with_windows"] = os.path.exists(STARTUP_LNK)
-    return s, app, dev, excluded
+    return s, app, dev, excluded, gains
 
 
 def pythonw_path():
@@ -120,7 +122,8 @@ def set_startup(enabled):
 class App:
     def __init__(self, root):
         self.root = root
-        self.settings, self.app_opts, self.saved_device, excluded = load_settings()
+        self.settings, self.app_opts, self.saved_device, excluded, self.gains = load_settings()
+        bs.set_detailed_log(self.app_opts["detailed_log"])
         self.excluded = set(excluded)      # OpenRGB device names Beat Sync leaves alone
         self.dev_checks = {}               # name -> BooleanVar
         self.shown_devices = []
@@ -220,7 +223,8 @@ class App:
         self.opt_vars = {}
         for key, label in [("start_with_windows", "Start with Windows (when you sign in)"),
                            ("start_minimized", "Start minimized to the system tray"),
-                           ("autostart_lights", "Start the lights automatically on launch")]:
+                           ("autostart_lights", "Start the lights automatically on launch"),
+                           ("detailed_log", "Detailed log file, for troubleshooting (errors are always logged)")]:
             v = tk.BooleanVar(value=self.app_opts[key])
             ttk.Checkbutton(frm, text=label, variable=v, command=lambda k=key: self.option_changed(k)) \
                 .grid(row=r, column=0, columnspan=3, sticky="w", **pad)
@@ -310,6 +314,8 @@ class App:
                 self.status_lbl.config(text=f"Could not change startup: {ex}")
                 return
         self.app_opts[key] = val
+        if key == "detailed_log":
+            bs.set_detailed_log(val)
         self.save()
 
     def schedule_save(self):
@@ -320,7 +326,8 @@ class App:
     def save(self):
         self.save_job = None
         dev = self.current_device()
-        data = {"settings": self.settings, "app": self.app_opts, "excluded_devices": sorted(self.excluded), "device": {"kind": dev[1], "id": dev[2], "label": dev[0]} if dev else None}
+        data = {"settings": self.settings, "app": self.app_opts, "excluded_devices": sorted(self.excluded),
+                "device_brightness": self.gains, "device": {"kind": dev[1], "id": dev[2], "label": dev[0]} if dev else None}
         try:
             with open(SETTINGS_FILE, "w") as f:
                 json.dump(data, f, indent=2)
@@ -379,6 +386,7 @@ class App:
         dev = (d[1], d[2]) if d else ("loopback", None)
         self.engine = bs.Engine(self.settings, dev, log=lambda m: None)
         self.engine.excluded = set(self.excluded)
+        self.engine.gains = dict(self.gains)
         self.engine.start()
         self.restart_at = 0.0
         self.start_btn.config(text="Stop")
@@ -393,11 +401,32 @@ class App:
         if not names:
             ttk.Label(self.dev_frame, text="No OpenRGB devices found.", style="Muted.TLabel").pack(anchor="w")
             return
-        for n in names:
+        self.dev_frame.columnconfigure(2, weight=1)
+        for row, n in enumerate(names):
             v = tk.BooleanVar(value=n not in self.excluded)
             ttk.Checkbutton(self.dev_frame, text=n, variable=v,
-                            command=lambda name=n: self.device_toggled(name)).pack(anchor="w")
+                            command=lambda name=n: self.device_toggled(name)).grid(row=row, column=0, sticky="w")
             self.dev_checks[n] = v
+            # per-device brightness, to match LEDs that look dimmer than the rest
+            ttk.Label(self.dev_frame, text="Brightness", style="Muted.TLabel").grid(row=row, column=1, padx=(16, 6))
+            g = tk.DoubleVar(value=self.gains.get(n, 1.0))
+            val = ttk.Label(self.dev_frame, style="Val.TLabel", width=5, anchor="e",
+                            text=f"{self.gains.get(n, 1.0):.2f}x")
+            ttk.Scale(self.dev_frame, from_=0.5, to=2.0, variable=g, length=140,
+                      command=lambda _v, name=n, var=g, lbl=val: self.gain_changed(name, var, lbl)) \
+                .grid(row=row, column=2, sticky="ew")
+            val.grid(row=row, column=3, padx=(6, 0))
+
+    def gain_changed(self, name, var, lbl):
+        g = round(float(var.get()) / 0.05) * 0.05
+        if abs(g - 1.0) < 1e-6:
+            self.gains.pop(name, None)
+        else:
+            self.gains[name] = round(g, 2)
+        lbl.config(text=f"{g:.2f}x")
+        if self.engine:
+            self.engine.gains = dict(self.gains)          # applies on the next frame
+        self.schedule_save()
 
     def device_toggled(self, name):
         if self.dev_checks[name].get():

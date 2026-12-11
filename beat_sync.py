@@ -43,17 +43,25 @@ warnings.filterwarnings("ignore")          # soundcard "data discontinuity" nois
 KEEPALIVE = 1.0                            # resend an unchanged colour at least this often (s)
 
 # Log file next to the script, so a silent stop (pythonw has no console) leaves a trace.
+# By default only warnings, errors and crashes are written: nothing touches the disk during
+# normal running (the file is not even created until something goes wrong). The detailed
+# log (start-up, devices, reconnects) is opt-in via set_detailed_log(). Size is capped.
 logger = logging.getLogger("beat_sync")
 if not logger.handlers:
     try:
         _h = logging.handlers.RotatingFileHandler(
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "beat_sync.log"),
-            maxBytes=256 * 1024, backupCount=1, encoding="utf-8")
+            maxBytes=256 * 1024, backupCount=1, encoding="utf-8", delay=True)
         _h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         logger.addHandler(_h)
-        logger.setLevel(logging.INFO)
     except OSError:
         pass
+    logger.setLevel(logging.WARNING)
+    logger.propagate = False
+
+
+def set_detailed_log(on):
+    logger.setLevel(logging.INFO if on else logging.WARNING)
 
 
 # ---------------------------------------------------------------- audio devices
@@ -75,6 +83,19 @@ def open_device(kind, dev_id):
     if dev_id is None:
         dev_id = sc.default_speaker().id
     return sc.get_microphone(dev_id, include_loopback=True)
+
+
+def scale_rgb(r, g, b, gain):
+    """Brighten/dim a colour without changing its hue: if a channel would clip,
+    the whole colour is scaled down together instead."""
+    if gain == 1.0:
+        return r, g, b
+    r, g, b = r * gain, g * gain, b * gain
+    peak = max(r, g, b)
+    if peak > 255:
+        k = 255 / peak
+        r, g, b = r * k, g * k, b * k
+    return int(round(r)), int(round(g)), int(round(b))
 
 
 # ---------------------------------------------------------------- OpenRGB SDK client
@@ -162,9 +183,9 @@ class OpenRGB:
             ml = struct.unpack_from("<H", d, o)[0]; o += 2 + ml
         return name, total
 
-    def set_all(self, r, g, b, excluded=()):
-        """Send one colour to every enabled device. Excluded devices are left as they are."""
-        px = bytes([r, g, b, 0])
+    def set_all(self, r, g, b, excluded=(), gains=None):
+        """Send one colour to every enabled device. Excluded devices are left as they are.
+        `gains` maps device name -> brightness multiplier, to match LEDs that run dimmer."""
         for i, n, name in self.devices:
             if name in excluded:
                 self.in_direct.discard(i)
@@ -172,6 +193,7 @@ class OpenRGB:
             if i not in self.in_direct:
                 self.s.sendall(self._pkt(i, 1100))      # switch to Direct mode first
                 self.in_direct.add(i)
+            px = bytes([*scale_rgb(r, g, b, (gains or {}).get(name, 1.0)), 0])
             body = struct.pack("<H", n) + px * n
             self.s.sendall(self._pkt(i, 1050, struct.pack("<I", 4 + len(body)) + body))
 
@@ -228,6 +250,7 @@ class Engine(threading.Thread):
         self._ui_log = log
         self.stop_event = threading.Event()
         self.excluded = set()      # device names to leave alone (set live by a UI)
+        self.gains = {}            # device name -> brightness multiplier (set live by a UI)
         # live status for a UI
         self.status = "starting"
         self.rgb = (0, 0, 0)
@@ -326,11 +349,11 @@ class Engine(threading.Thread):
                                 if not self._connect(rgb):
                                     break
                                 sent_rgb = None
-                        excl = frozenset(self.excluded)
+                        excl = (frozenset(self.excluded), tuple(sorted(self.gains.items())))
                         # Only send when something changed (slow I2C devices such as GPUs
                         # benefit), plus a keep-alive so nothing else can leave a stale colour.
                         if (r, g, b) != sent_rgb or excl != sent_excl or now - last_real_send >= KEEPALIVE:
-                            rgb.set_all(r, g, b, excl)
+                            rgb.set_all(r, g, b, excl[0], dict(excl[1]))
                             sent_rgb, sent_excl, last_real_send = (r, g, b), excl, now
                     except Exception as ex:
                         self.log(f"lost OpenRGB connection ({ex}), reconnecting", logging.WARNING)
