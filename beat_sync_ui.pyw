@@ -76,16 +76,18 @@ def load_settings():
     s = dict(bs.DEFAULTS)
     app = dict(APP_DEFAULTS)
     dev = None
+    excluded = []
     try:
         with open(SETTINGS_FILE) as f:
             saved = json.load(f)
         s.update({k: v for k, v in saved.get("settings", {}).items() if k in s})
         app.update({k: v for k, v in saved.get("app", {}).items() if k in app})
         dev = saved.get("device")
+        excluded = list(saved.get("excluded_devices", []))
     except Exception:
         pass
     app["start_with_windows"] = os.path.exists(STARTUP_LNK)
-    return s, app, dev
+    return s, app, dev, excluded
 
 
 def pythonw_path():
@@ -118,7 +120,11 @@ def set_startup(enabled):
 class App:
     def __init__(self, root):
         self.root = root
-        self.settings, self.app_opts, self.saved_device = load_settings()
+        self.settings, self.app_opts, self.saved_device, excluded = load_settings()
+        self.excluded = set(excluded)      # OpenRGB device names Beat Sync leaves alone
+        self.dev_checks = {}               # name -> BooleanVar
+        self.shown_devices = []
+        self.restart_at = 0.0              # auto-restart time after an engine error
         self.engine = None
         self.devices = []
         self.vars = {}
@@ -194,11 +200,23 @@ class App:
                 ttk.Label(frm, text=hint, style="Muted.TLabel").grid(row=r, column=0, columnspan=2, sticky="w", padx=(14, 0), pady=(0, 6))
                 r += 1
 
+        st.configure("TCheckbutton", background=BG, foreground=FG, font=("Segoe UI", 10))
+        st.map("TCheckbutton", background=[("active", BG)])
+
+        # --- devices (filled in once the engine has connected to OpenRGB)
+        ttk.Label(frm, text="Devices", style="Head.TLabel").grid(row=r, column=0, columnspan=3, sticky="w", pady=(12, 4), **pad)
+        r += 1
+        self.dev_frame = ttk.Frame(frm)
+        self.dev_frame.grid(row=r, column=0, columnspan=3, sticky="ew", **pad)
+        ttk.Label(self.dev_frame, text="Start the lights to list your OpenRGB devices.", style="Muted.TLabel").pack(anchor="w")
+        r += 1
+        ttk.Label(frm, text="Unticked devices are left alone (keep their own OpenRGB effect). New devices are added automatically.",
+                  style="Muted.TLabel").grid(row=r, column=0, columnspan=3, sticky="w", **pad)
+        r += 1
+
         # --- app options
         ttk.Label(frm, text="App", style="Head.TLabel").grid(row=r, column=0, columnspan=3, sticky="w", pady=(12, 4), **pad)
         r += 1
-        st.configure("TCheckbutton", background=BG, foreground=FG, font=("Segoe UI", 10))
-        st.map("TCheckbutton", background=[("active", BG)])
         self.opt_vars = {}
         for key, label in [("start_with_windows", "Start with Windows (when you sign in)"),
                            ("start_minimized", "Start minimized to the system tray"),
@@ -302,7 +320,7 @@ class App:
     def save(self):
         self.save_job = None
         dev = self.current_device()
-        data = {"settings": self.settings, "app": self.app_opts, "device": {"kind": dev[1], "id": dev[2], "label": dev[0]} if dev else None}
+        data = {"settings": self.settings, "app": self.app_opts, "excluded_devices": sorted(self.excluded), "device": {"kind": dev[1], "id": dev[2], "label": dev[0]} if dev else None}
         try:
             with open(SETTINGS_FILE, "w") as f:
                 json.dump(data, f, indent=2)
@@ -318,15 +336,28 @@ class App:
             self.status_lbl.config(text=f"Audio error: {ex}")
         labels = [d[0] for d in self.devices]
         self.dev_box["values"] = labels
-        pick = 0
         want = self.saved_device or {}
-        for i, d in enumerate(self.devices):
-            if want and d[1] == want.get("kind") and d[2] == want.get("id"):
-                pick = i; break
-            if not want and d[0].endswith("(default)"):
-                pick = i
+        strip = lambda s: (s or "").replace(" (default)", "")
+
+        def find(pred):
+            return next((i for i, d in enumerate(self.devices) if pred(d)), None)
+
+        # 1) same device id  2) same name (Windows re-creates ids after driver/GPU changes)
+        # 3) the Windows default output  4) first entry
+        pick = None
+        if want:
+            pick = find(lambda d: d[1] == want.get("kind") and d[2] == want.get("id"))
+            if pick is None and want.get("label"):
+                pick = find(lambda d: d[1] == want.get("kind") and strip(d[0]) == strip(want["label"]))
+            if pick is not None:
+                d = self.devices[pick]
+                self.saved_device = {"kind": d[1], "id": d[2], "label": d[0]}   # refresh a changed id
+            else:
+                bs.logger.warning("saved audio device %r not found; using the default output", want.get("label"))
+        if pick is None:
+            pick = find(lambda d: d[0].endswith("(default)"))
         if labels:
-            self.dev_box.current(pick)
+            self.dev_box.current(pick or 0)
 
     def current_device(self):
         i = self.dev_box.current()
@@ -334,7 +365,7 @@ class App:
 
     def device_changed(self):
         d = self.current_device()
-        self.saved_device = {"kind": d[1], "id": d[2]} if d else None
+        self.saved_device = {"kind": d[1], "id": d[2], "label": d[0]} if d else None
         self.save()
         if self.engine:            # restart on the new device
             self.stop(); self.start()
@@ -347,10 +378,38 @@ class App:
         d = self.current_device()
         dev = (d[1], d[2]) if d else ("loopback", None)
         self.engine = bs.Engine(self.settings, dev, log=lambda m: None)
+        self.engine.excluded = set(self.excluded)
         self.engine.start()
+        self.restart_at = 0.0
         self.start_btn.config(text="Stop")
 
+    # ---------- devices
+    def rebuild_devices(self, names):
+        """Show one checkbox per OpenRGB device; keeps choices for devices seen before."""
+        self.shown_devices = list(names)
+        for w in self.dev_frame.winfo_children():
+            w.destroy()
+        self.dev_checks = {}
+        if not names:
+            ttk.Label(self.dev_frame, text="No OpenRGB devices found.", style="Muted.TLabel").pack(anchor="w")
+            return
+        for n in names:
+            v = tk.BooleanVar(value=n not in self.excluded)
+            ttk.Checkbutton(self.dev_frame, text=n, variable=v,
+                            command=lambda name=n: self.device_toggled(name)).pack(anchor="w")
+            self.dev_checks[n] = v
+
+    def device_toggled(self, name):
+        if self.dev_checks[name].get():
+            self.excluded.discard(name)
+        else:
+            self.excluded.add(name)
+        if self.engine:
+            self.engine.excluded = set(self.excluded)      # applies on the next frame
+        self.save()
+
     def stop(self):
+        self.restart_at = 0.0
         if self.engine:
             self.engine.stop(); self.engine.join(2)
         self.engine = None
@@ -373,10 +432,17 @@ class App:
                 return
         e = self.engine
         hidden = self.root.state() in ("withdrawn", "iconic")
+        now = time.time()
+        if self.restart_at and now >= self.restart_at and not self.engine:
+            bs.logger.info("auto-restarting after an error")
+            self.start()                                 # e.g. audio device unplugged and back
         if e:
+            if e.device_names != self.shown_devices:     # first connect, or OpenRGB found new devices
+                self.rebuild_devices(e.device_names)
             if not e.is_alive() and e.status not in ("stopped",):
-                self.status_lbl.config(text=e.status.capitalize())
+                self.status_lbl.config(text=e.status.capitalize() + " - retrying in 10 s")
                 self.start_btn.config(text="Start"); self.engine = None
+                self.restart_at = now + 10               # recover on its own instead of staying off
             elif not hidden:                             # no redraws while in the tray
                 r, g, b = e.rgb
                 self.swatch.itemconfig(self.sw_rect, fill=f"#{r:02x}{g:02x}{b:02x}",
@@ -387,6 +453,7 @@ class App:
         self.root.after(250 if hidden else 33, self.tick)   # 4 Hz housekeeping when hidden, 30 fps when shown
 
     def quit(self):
+        bs.logger.info("app quit")
         self.stop()
         self.save()
         if self.tray:
@@ -430,7 +497,10 @@ if __name__ == "__main__":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PSNaMaN.OpenRGBBeatSync")
     except Exception:
         pass
+    bs.logger.info("app start (args: %s)", " ".join(sys.argv[1:]) or "-")
+    sys.excepthook = lambda t, v, tb: bs.logger.critical("crash", exc_info=(t, v, tb))
     root = tk.Tk()
+    root.report_callback_exception = lambda t, v, tb: bs.logger.error("UI error", exc_info=(t, v, tb))
     app = App(root)
     watch_show_event(app, ev)
     launched_at_startup = "--startup" in sys.argv

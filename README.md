@@ -1,4 +1,4 @@
-﻿<p align="center"><img src="icon.png" width="128" alt="OpenRGB Beat Sync icon"></p>
+<p align="center"><img src="icon.png" width="128" alt="OpenRGB Beat Sync icon"></p>
 
 # OpenRGB Beat Sync
 
@@ -130,6 +130,16 @@ Beat Sync lives in the system tray, as a colour-wheel icon next to the clock. It
 
 ---
 
+### Devices
+
+Beat Sync drives **every device OpenRGB exposes**: motherboard, GPU, RAM, fans, strips and so on, all in sync.
+
+- The **Devices** section lists them once the lights are running. **Untick a device** to leave it alone, so it keeps whatever OpenRGB effect you gave it. Your choice is remembered.
+- **New devices are picked up automatically.** If OpenRGB rescans or detects new hardware (for example after a GPU upgrade), Beat Sync reconnects and adds it without a restart.
+- **Graphics cards** (for example Gigabyte RTX 40-series via RGB Fusion) are controlled over I²C, which is slower than USB. Beat Sync only sends a frame when the colour actually changes, plus a once-a-second refresh, so slow devices keep up without lag.
+
+---
+
 ## Running everything automatically
 
 1. **OpenRGB:** install OpenRGB's Windows service, or set the OpenRGB app to start with Windows with its SDK server enabled.
@@ -167,6 +177,8 @@ MSI Center's **Mystic Light** controls the same RGB controller as OpenRGB, and t
 | Too many or random colour changes | Raise **Beat sensitivity** or **Min time between beats**. |
 | Misses obvious beats | Lower **Beat sensitivity**. For deep 808s, lower **Bass range â€“ low**. |
 | Flicker or fighting | Stop any OpenRGB Effects-plugin effect and vendor RGB software. |
+| Beat Sync stopped by itself | Check `beat_sync.log` next to the script: start-ups, errors and crashes are logged there. After an error, the engine retries every 10 s on its own. |
+| Saved audio device disappeared (driver or GPU change) | Beat Sync finds it again by name. If it's really gone, it uses the Windows default output. Pick the right one in the list. |
 | Lights stay on one colour after closing | Expected: the last colour stays. Pick any mode in OpenRGB to change it. |
 
 ---

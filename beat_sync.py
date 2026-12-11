@@ -18,7 +18,7 @@ import os
 for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_v, "1")
 
-import colorsys, random, socket, struct, sys, threading, time, warnings
+import colorsys, logging, logging.handlers, random, select, socket, struct, sys, threading, time, warnings
 import numpy as np
 import soundcard as sc
 
@@ -40,6 +40,20 @@ FPS = 50
 HOST, PORT = "127.0.0.1", 6742
 RATE, HOP, WIN = 48000, 960, 2048          # 20 ms hops, ~43 ms FFT window
 warnings.filterwarnings("ignore")          # soundcard "data discontinuity" noise
+KEEPALIVE = 1.0                            # resend an unchanged colour at least this often (s)
+
+# Log file next to the script, so a silent stop (pythonw has no console) leaves a trace.
+logger = logging.getLogger("beat_sync")
+if not logger.handlers:
+    try:
+        _h = logging.handlers.RotatingFileHandler(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "beat_sync.log"),
+            maxBytes=256 * 1024, backupCount=1, encoding="utf-8")
+        _h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logger.addHandler(_h)
+        logger.setLevel(logging.INFO)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------- audio devices
@@ -70,6 +84,8 @@ class OpenRGB:
     def __init__(self):
         self.s = None
         self.devices = []          # [(index, led_count, name)]
+        self.in_direct = set()     # device indexes already switched to Direct mode
+        self.list_changed = False
 
     def _pkt(self, dev, pid, data=b""):
         return b"ORGB" + struct.pack("<III", dev, pid, len(data)) + data
@@ -92,20 +108,38 @@ class OpenRGB:
         self.s = socket.create_connection((HOST, PORT), timeout=5)
         self.s.sendall(self._pkt(0, 50, b"Beat Sync\x00"))
         self.s.sendall(self._pkt(0, 40, struct.pack("<I", self.PROTO)))
-        self._recv()
+        self._recv_reply(40)
         self.s.sendall(self._pkt(0, 0))
-        _, d = self._recv()
+        d = self._recv_reply(0)
         count = struct.unpack("<I", d[:4])[0]
         self.devices = []
+        self.in_direct = set()
         for i in range(count):
             self.s.sendall(self._pkt(i, 1, struct.pack("<I", self.PROTO)))
-            _, d = self._recv()
-            name, leds = self._parse(d)
+            name, leds = self._parse(self._recv_reply(1))
             if leds:
                 self.devices.append((i, leds, name))
-                self.s.sendall(self._pkt(i, 1100))      # switch to Direct mode
+        self.list_changed = False
         if not self.devices:
             raise ConnectionError("no RGB devices found in OpenRGB")
+
+    def _recv_reply(self, want_pid):
+        """Read until the reply we asked for; note device-list-changed notifications on the way."""
+        while True:
+            pid, d = self._recv()
+            if pid == 100:                       # NET_PACKET_ID_DEVICE_LIST_UPDATED
+                self.list_changed = True
+                continue
+            if pid == want_pid:
+                return d
+
+    def poll(self):
+        """Non-blocking: True if OpenRGB reported that its device list changed (e.g. a rescan)."""
+        while select.select([self.s], [], [], 0)[0]:
+            pid, _ = self._recv()
+            if pid == 100:
+                self.list_changed = True
+        return self.list_changed
 
     @staticmethod
     def _parse(d):
@@ -128,9 +162,16 @@ class OpenRGB:
             ml = struct.unpack_from("<H", d, o)[0]; o += 2 + ml
         return name, total
 
-    def set_all(self, r, g, b):
+    def set_all(self, r, g, b, excluded=()):
+        """Send one colour to every enabled device. Excluded devices are left as they are."""
         px = bytes([r, g, b, 0])
-        for i, n, _ in self.devices:
+        for i, n, name in self.devices:
+            if name in excluded:
+                self.in_direct.discard(i)
+                continue
+            if i not in self.in_direct:
+                self.s.sendall(self._pkt(i, 1100))      # switch to Direct mode first
+                self.in_direct.add(i)
             body = struct.pack("<H", n) + px * n
             self.s.sendall(self._pkt(i, 1050, struct.pack("<I", 4 + len(body)) + body))
 
@@ -184,8 +225,9 @@ class Engine(threading.Thread):
         super().__init__(daemon=True)
         self.settings = settings
         self.device = device
-        self.log = log
+        self._ui_log = log
         self.stop_event = threading.Event()
+        self.excluded = set()      # device names to leave alone (set live by a UI)
         # live status for a UI
         self.status = "starting"
         self.rgb = (0, 0, 0)
@@ -193,6 +235,14 @@ class Engine(threading.Thread):
         self.beat_time = 0.0
         self.level = 0.0
         self.controlled = []
+        self.device_names = []     # every OpenRGB device with LEDs, in OpenRGB's order
+
+    def log(self, msg, level=logging.INFO):
+        logger.log(level, msg)
+        try:
+            self._ui_log(msg)
+        except Exception:
+            pass
 
     def stop(self):
         self.stop_event.set()
@@ -202,8 +252,9 @@ class Engine(threading.Thread):
             try:
                 self.status = "connecting to OpenRGB"
                 rgb.connect()
+                self.device_names = [n for _, _, n in rgb.devices]
                 self.controlled = [f"{n} ({c} LEDs)" for _, c, n in rgb.devices]
-                self.log("controlling: " + ", ".join(self.controlled))
+                self.log("devices: " + ", ".join(self.controlled))
                 return True
             except Exception as ex:
                 self.status = f"OpenRGB not ready ({ex}) - retrying"
@@ -215,7 +266,8 @@ class Engine(threading.Thread):
             self._run()
         except Exception as ex:
             self.status = f"error: {ex}"
-            self.log(self.status)
+            logger.exception("engine stopped with an error")
+            self.log(self.status, logging.ERROR)
 
     def _run(self):
         mic = open_device(*self.device)
@@ -227,6 +279,7 @@ class Engine(threading.Thread):
         hue, env, silent_since = random.random(), 0.0, time.time()
         beat_times = []
         frame_dt, last_send = 1.0 / FPS, 0.0
+        sent_rgb, sent_excl, last_real_send, last_poll = None, None, 0.0, 0.0
 
         with mic.recorder(samplerate=RATE, channels=2, blocksize=HOP) as rec:
             self.status = "running"
@@ -266,11 +319,24 @@ class Engine(threading.Thread):
 
                 if now - last_send >= frame_dt:
                     try:
-                        rgb.set_all(r, g, b)
-                    except Exception:
-                        self.log("lost OpenRGB connection, reconnecting")
+                        if now - last_poll > 1.0:                 # new/removed devices (e.g. OpenRGB rescan)?
+                            last_poll = now
+                            if rgb.poll():
+                                self.log("OpenRGB device list changed, reconnecting")
+                                if not self._connect(rgb):
+                                    break
+                                sent_rgb = None
+                        excl = frozenset(self.excluded)
+                        # Only send when something changed (slow I2C devices such as GPUs
+                        # benefit), plus a keep-alive so nothing else can leave a stale colour.
+                        if (r, g, b) != sent_rgb or excl != sent_excl or now - last_real_send >= KEEPALIVE:
+                            rgb.set_all(r, g, b, excl)
+                            sent_rgb, sent_excl, last_real_send = (r, g, b), excl, now
+                    except Exception as ex:
+                        self.log(f"lost OpenRGB connection ({ex}), reconnecting", logging.WARNING)
                         if not self._connect(rgb):
                             break
+                        sent_rgb = None
                     last_send = now
         rgb.close()
         self.status = "stopped"
