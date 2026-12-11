@@ -85,6 +85,22 @@ def open_device(kind, dev_id):
     return sc.get_microphone(dev_id, include_loopback=True)
 
 
+def static_rgb(hue):
+    """Solid, full-brightness version of a hue."""
+    return tuple(int(255 * c) for c in colorsys.hsv_to_rgb(hue, 1.0, 1.0))
+
+
+def set_lights(r, g, b, excluded=(), gains=None):
+    """One-shot: set every enabled OpenRGB device to a colour (used for 'Lights off' while stopped)."""
+    rgb = OpenRGB()
+    try:
+        rgb.connect()
+        rgb.set_all(r, g, b, excluded, gains)
+        time.sleep(0.2)                      # let the server flush before we disconnect
+    finally:
+        rgb.close()
+
+
 def scale_rgb(r, g, b, gain):
     """Brighten/dim a colour without changing its hue: if a channel would clip,
     the whole colour is scaled down together instead."""
@@ -259,6 +275,8 @@ class Engine(threading.Thread):
         self.level = 0.0
         self.controlled = []
         self.device_names = []     # every OpenRGB device with LEDs, in OpenRGB's order
+        self.end_mode = "keep"
+        self.hue = 0.0
 
     def log(self, msg, level=logging.INFO):
         logger.log(level, msg)
@@ -267,7 +285,10 @@ class Engine(threading.Thread):
         except Exception:
             pass
 
-    def stop(self):
+    def stop(self, end="keep"):
+        """Stop the effect. end: 'keep' = leave the last frame, 'static' = hold the current
+        colour at full brightness, 'off' = turn the lights off."""
+        self.end_mode = end
         self.stop_event.set()
 
     def _connect(self, rgb):
@@ -339,6 +360,7 @@ class Engine(threading.Thread):
                 bright = (mb + (1 - mb) * max(0.0, min(1.0, env))) ** cfg["gamma"]
                 r, g, b = (int(255 * c * bright) for c in colorsys.hsv_to_rgb(hue, 1.0, 1.0))
                 self.rgb = (r, g, b)
+                self.hue = hue
 
                 if now - last_send >= frame_dt:
                     try:
@@ -361,6 +383,18 @@ class Engine(threading.Thread):
                             break
                         sent_rgb = None
                     last_send = now
+        try:
+            if self.end_mode == "off":
+                rgb.set_all(0, 0, 0, frozenset(self.excluded))
+                self.rgb = (0, 0, 0)
+            elif self.end_mode == "static":
+                r, g, b = static_rgb(self.hue)
+                rgb.set_all(r, g, b, frozenset(self.excluded), dict(self.gains))
+                self.rgb = (r, g, b)
+            if self.end_mode in ("off", "static"):
+                time.sleep(0.15)                 # let the server apply it before we disconnect
+        except Exception as ex:
+            self.log(f"could not apply final colour ({ex})", logging.WARNING)
         rgb.close()
         self.status = "stopped"
 

@@ -1,5 +1,5 @@
 """OpenRGB Beat Sync - settings window."""
-import json, os, queue, site, subprocess, sys, time, tkinter as tk
+import json, os, queue, site, subprocess, sys, threading, time, tkinter as tk
 from tkinter import ttk
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -167,8 +167,12 @@ class App:
         self.status_lbl = ttk.Label(info, text="Stopped", style="Head.TLabel"); self.status_lbl.pack(anchor="w")
         self.bpm_lbl = ttk.Label(info, text="", style="Muted.TLabel"); self.bpm_lbl.pack(anchor="w")
         self.dev_lbl = ttk.Label(info, text="", style="Muted.TLabel"); self.dev_lbl.pack(anchor="w")
-        self.start_btn = ttk.Button(top, text="Start", style="Accent.TButton", command=self.toggle)
-        self.start_btn.pack(side="right")
+        btns = ttk.Frame(top); btns.pack(side="right")
+        # running: [Static] [Lights off]   stopped: [Start] [Lights off]
+        self.start_btn = ttk.Button(btns, text="Start", style="Accent.TButton", command=self.toggle)
+        self.start_btn.pack(side="left")
+        self.off_btn = ttk.Button(btns, text="Lights off", command=self.lights_off)
+        self.off_btn.pack(side="left", padx=(8, 0))
 
         # --- audio device
         ttk.Label(frm, text="Audio device", style="Head.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(16, 4), **pad)
@@ -250,8 +254,9 @@ class App:
             return
         menu = pystray.Menu(
             pystray.MenuItem("Show Beat Sync", lambda i, it: self.cmdq.put("show"), default=True),
-            pystray.MenuItem(lambda it: "Stop lights" if self.engine else "Start lights",
+            pystray.MenuItem(lambda it: "Static colour (stop effect)" if self.engine else "Start lights",
                              lambda i, it: self.cmdq.put("toggle")),
+            pystray.MenuItem("Lights off", lambda i, it: self.cmdq.put("off")),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", lambda i, it: self.cmdq.put("quit")),
         )
@@ -379,7 +384,7 @@ class App:
 
     # ---------- engine control
     def toggle(self):
-        self.stop() if self.engine else self.start()
+        self.stop("static") if self.engine else self.start()
 
     def start(self):
         d = self.current_device()
@@ -389,7 +394,7 @@ class App:
         self.engine.gains = dict(self.gains)
         self.engine.start()
         self.restart_at = 0.0
-        self.start_btn.config(text="Stop")
+        self.start_btn.config(text="Static")
 
     # ---------- devices
     def rebuild_devices(self, names):
@@ -437,14 +442,44 @@ class App:
             self.engine.excluded = set(self.excluded)      # applies on the next frame
         self.save()
 
-    def stop(self):
+    def stop(self, end="keep"):
+        """end: 'keep' (leave last frame), 'static' (hold colour), 'off' (lights off)."""
         self.restart_at = 0.0
+        final = None
         if self.engine:
-            self.engine.stop(); self.engine.join(2)
+            self.engine.stop(end); self.engine.join(3)
+            final = self.engine.rgb
         self.engine = None
         self.start_btn.config(text="Start")
-        self.status_lbl.config(text="Stopped"); self.bpm_lbl.config(text=""); self.dev_lbl.config(text="")
-        self.swatch.itemconfig(self.sw_rect, fill="#000000")
+        status = {"static": "Static colour", "off": "Lights off"}.get(end, "Stopped")
+        self.status_lbl.config(text=status); self.bpm_lbl.config(text=""); self.dev_lbl.config(text="")
+        r, g, b = final if (final and end == "static") else (0, 0, 0)
+        self.swatch.itemconfig(self.sw_rect, fill=f"#{r:02x}{g:02x}{b:02x}", outline="#333")
+
+    def lights_off(self):
+        if self.engine:
+            self.stop("off")
+            return
+        # already stopped (e.g. showing a static colour): switch the LEDs off directly
+        self.status_lbl.config(text="Turning lights off ...")
+        excl, done = frozenset(self.excluded), []
+
+        def work():
+            try:
+                bs.set_lights(0, 0, 0, excl)
+                done.append("Lights off")
+            except Exception as ex:
+                done.append(f"Could not reach OpenRGB ({ex})")
+
+        threading.Thread(target=work, daemon=True).start()
+
+        def check():
+            if done:
+                self.status_lbl.config(text=done[0])
+                self.swatch.itemconfig(self.sw_rect, fill="#000000")
+            else:
+                self.root.after(100, check)
+        check()
 
     def tick(self):
         while True:                                      # commands from the tray thread
@@ -456,6 +491,8 @@ class App:
                 self.show_window()
             elif cmd == "toggle":
                 self.toggle()
+            elif cmd == "off":
+                self.lights_off()
             elif cmd == "quit":
                 self.quit()
                 return

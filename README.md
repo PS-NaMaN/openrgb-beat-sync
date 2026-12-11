@@ -79,6 +79,15 @@ python -m venv .venv
 2. Open **Beat Sync** and pick your audio device. Choose the *Output* you listen on (speakers or headphones).
 3. Click **Start** and play some music.
 
+While it's running you get two ways to stop it:
+
+| Button | What the lights do |
+|---|---|
+| **Static** | The effect stops and the lights hold the current colour, solid and at full brightness. Click **Start** to resume. |
+| **Lights off** | The effect stops and the lights turn off completely. This works from Static too. |
+
+The tray icon's right-click menu has the same options: **Start lights**, **Static colour** and **Lights off**. Devices you unticked aren't touched by either.
+
 The preview square shows the colour being sent. Its outline flashes on each detected beat, and the status line shows the detected tempo.
 
 Console version, with an optional live beat log:
@@ -125,7 +134,7 @@ Beat Sync lives in the system tray, as a colour-wheel icon next to the clock. It
 
 - **Minimize or close the window:** it hides to the tray, and the lights keep running.
 - **Double-click the tray icon, or choose Show Beat Sync:** opens the window.
-- **Right-click → Start lights / Stop lights:** toggles the effect.
+- **Right-click → Start lights / Static colour / Lights off:** controls the effect.
 - **Right-click → Quit:** exits completely.
 - **Only one copy runs at a time.** Launching it again just brings up the existing window.
 
